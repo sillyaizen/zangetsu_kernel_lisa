@@ -4589,7 +4589,7 @@ static int ufshcd_hba_execute_hce(struct ufs_hba *hba)
 	 * instruction might be read back.
 	 * This delay can be changed based on the controller.
 	 */
-	ufshcd_delay_us(hba->vps->hba_enable_delay_us, 100);
+	usleep_range(1000, 1100);
 
 	/* wait for the host controller to complete initialization */
 	retry = 50;
@@ -4601,7 +4601,7 @@ static int ufshcd_hba_execute_hce(struct ufs_hba *hba)
 				"Controller enable failed\n");
 			return -EIO;
 		}
-		usleep_range(1000, 1100);
+		usleep_range(5000, 5100);
 	}
 
 	/* enable UIC related interrupts */
