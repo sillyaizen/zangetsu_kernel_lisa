@@ -139,12 +139,12 @@ static unsigned long kallsyms_sym_address(int idx)
 	return kallsyms_relative_base - 1 - kallsyms_offsets[idx];
 }
 
-static bool cleanup_symbol_name(char *s)
+static void cleanup_symbol_name(char *s)
 {
 	char *res = NULL;
 
 	if (!IS_ENABLED(CONFIG_LTO_CLANG))
-		return false;
+		return;
 
 	return res;
 }
@@ -162,13 +162,13 @@ static inline char *cleanup_symbol_name(char *s) { return NULL; }
 	res = strstr(s, ".llvm.");
 	if (res) {
 		*res = '\0';
-		return true;
+		return;
 	}
 
 	if (!IS_ENABLED(CONFIG_CFI_CLANG) ||
 	    !IS_ENABLED(CONFIG_LTO_CLANG_THIN) ||
 	    CONFIG_CLANG_VERSION >= 130000)
-		return false;
+		return;
 
 	/*
 	 * Prior to LLVM 13, the following suffixes were observed when thinLTO
@@ -176,12 +176,10 @@ static inline char *cleanup_symbol_name(char *s) { return NULL; }
 	 * - foo$[0-9]+
 	 */
 	res = strrchr(s, '$');
-	if (res) {
+	if (res)
 		*res = '\0';
-		return true;
-	}
 
-	return false;
+	return;
 }
 
 static int compare_symbol_name(const char *name, char *namebuf)
