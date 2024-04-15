@@ -146,12 +146,6 @@ static void cleanup_symbol_name(char *s)
 	if (!IS_ENABLED(CONFIG_LTO_CLANG))
 		return;
 
-	return res;
-}
-#else
-static inline char *cleanup_symbol_name(char *s) { return NULL; }
-#endif
-=======
 	/*
 	 * LLVM appends various suffixes for local functions and variables that
 	 * must be promoted to global scope as part of LTO.  This can break
@@ -301,12 +295,6 @@ static unsigned long get_symbol_pos(unsigned long addr,
 {
 	unsigned long symbol_start = 0, symbol_end = 0;
 	unsigned long i, low, high, mid;
-
-	/* This kernel should never had been booted. */
-	if (!IS_ENABLED(CONFIG_KALLSYMS_BASE_RELATIVE))
-		BUG_ON(!kallsyms_addresses);
-	else
-		BUG_ON(!kallsyms_offsets);
 
 	/* Do a binary search on the sorted kallsyms_addresses array. */
 	low = 0;
