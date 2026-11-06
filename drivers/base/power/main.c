@@ -35,6 +35,7 @@
 #include <linux/devfreq.h>
 #include <linux/timer.h>
 #include <linux/wakeup_reason.h>
+#include <linux/cpuidle.h>
 
 #include "../base.h"
 #include "power.h"
