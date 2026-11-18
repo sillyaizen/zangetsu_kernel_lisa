@@ -1,4 +1,106 @@
-name: Build Zangetsu
+name: Build Zangetsu Kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zangetsu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ARM64 Kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    env:
+      ARCH: arm64
+      SUBARCH: arm64
+      CCACHE_DIR: \~/.cache/ccache
+
+    steps:
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc \
+            bison \
+            flex \
+            libssl-dev \
+            libelf-dev \
+            ccache \
+            zip \
+            unzip \
+            curl \
+            python3 \
+            gcc-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi
+
+      - name: Setup Android Clang r563880c
+        run: |
+          set -euo pipefail
+          TOOLCHAIN_COMMIT="b54cd2c8e9e0bb057aef3804d42d39c5ac4674c7"
+          mkdir -p "$HOME/clang"
+          curl --fail --location --retry 3 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${TOOLCHAIN_COMMIT}/clang-r563880c.tar.gz" \
+            --output /tmp/clang-r563880c.tar.gz
+          tar -xzf /tmp/clang-r563880c.tar.gz -C "$HOME/clang"
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/clang/bin:$PATH"
+          test -x "$HOME/clang/bin/clang"
+          test -x "$HOME/clang/bin/clang++"
+          test -x "$HOME/clang/bin/ld.lld"
+          test -x "$HOME/clang/bin/llvm-ar"
+          echo "========== CLANG =========="
+          command -v clang
+          clang --version
+          echo "========== LLVM TOOLS =========="
+          ld.lld --version
+          llvm-ar --version
+          llvm-nm --version
+          llvm-objcopy --version
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: \~/.cache/ccache
+          key: zangetsu-r563880c-${{ github.sha }}
+          restore-keys: |
+            zangetsu-r563880c-
+
+      - name: Configure ccache
+        run: |
+          set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          ccache --set-config=max_size=5G
+          ccache --set-config=compiler_check=content
+          ccache -z
+          echo "========== CCACHE CONFIGURATION =========="
+          ccache -p
+
+      - name: Build Zangetsu
         run: |
           set -Eeuo pipefail
 
@@ -23,9 +125,6 @@ name: Build Zangetsu
           uname -a
           nproc
 
-          # --------------------------------------------
-          # DEFCONFIG + FRAGMENTS
-          # --------------------------------------------
           echo "========== KERNEL CONFIGURATION =========="
 
           make "${COMMON_ARGS[@]}" zangetsu_defconfig
@@ -40,18 +139,12 @@ name: Build Zangetsu
           echo "========== FINAL CONFIGURATION =========="
           grep -E 'CONFIG_CC_IS_CLANG|CONFIG_LD_IS_LLD|CONFIG_AS_IS_LLVM|CONFIG_CLANG_VERSION|CONFIG_CC_VERSION_TEXT|CONFIG_LOCALVERSION' out/.config || true
 
-          # --------------------------------------------
-          # COMPILATION
-          # --------------------------------------------
           echo "========== KERNEL COMPILATION =========="
 
           make "${COMMON_ARGS[@]}" \
             -j"$(nproc)" \
             2>&1 | tee build.log
 
-          # --------------------------------------------
-          # OUTPUT VALIDATION
-          # --------------------------------------------
           echo "========== BUILD OUTPUT =========="
           test -s out/arch/arm64/boot/Image
           file out/arch/arm64/boot/Image
@@ -59,3 +152,53 @@ name: Build Zangetsu
 
           echo "========== CCACHE STATISTICS =========="
           ccache -s
+
+      - name: Package AnyKernel3
+        run: |
+          set -Eeuo pipefail
+          git clone --depth=1 -b master https://github.com/sillyaizen/AnyKernel AK3
+          echo "========== ANYKERNEL3 =========="
+          git -C AK3 rev-parse HEAD
+          test -f AK3/anykernel.sh
+          ls -lah out/arch/arm64/boot/
+          find out/arch/arm64/boot -maxdepth 2 -type f \( -name '*.dtb' -o -name '*.dtbo' -o -name 'dtbo.img' \) -print
+          cp out/arch/arm64/boot/Image AK3/Image
+          ZIP_NAME="Zangetsu-$(date -u +%Y%m%d-%H%M%S).zip"
+          cd AK3
+          zip -r9 "../$ZIP_NAME" . -x '.git/*' -x '.git'
+          cd ..
+          unzip -t "$ZIP_NAME"
+          sha256sum "$ZIP_NAME" | tee SHA256SUMS.txt
+          echo "$ZIP_NAME" > artifact-name.txt
+
+      - name: Generate build metadata
+        if: always()
+        run: |
+          {
+            echo "Kernel: Zangetsu"
+            echo "Device: Xiaomi Lisa"
+            echo "Platform: SM8350"
+            echo "Architecture: ARM64"
+            echo "Compiler: Android Clang r563880c"
+            echo "LLVM: enabled"
+            echo "LLVM IAS: enabled"
+            echo "Kernel commit: $(git rev-parse HEAD)"
+            echo "Workflow run: $GITHUB_RUN_ID"
+            echo "Build date: $(date -u)"
+          } > build-info.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Zangetsu-Kernel-${{ github.sha }}
+          path: |
+            *.zip
+            build.log
+            build-info.txt
+            SHA256SUMS.txt
+            out/.config
+            out/arch/arm64/boot/Image
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
