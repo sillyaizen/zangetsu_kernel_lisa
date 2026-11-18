@@ -19,7 +19,11 @@ jobs:
     env:
       ARCH: arm64
       SUBARCH: arm64
-      CCACHE_DIR: \~/.cache/ccache
+      # FIX: "~" nao expande em env: do Actions (e o "\~" era literal).
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Pine aqui quando tiver os hashes (vazio = sem verificacao):
+      CLANG_SHA256: ""
+      AK3_REF: master
 
     steps:
 
@@ -66,6 +70,14 @@ jobs:
           curl --fail --location --retry 3 \
             "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${TOOLCHAIN_COMMIT}/clang-r563880c.tar.gz" \
             --output /tmp/clang-r563880c.tar.gz
+
+          if [ -n "${CLANG_SHA256}" ]; then
+            echo "${CLANG_SHA256}  /tmp/clang-r563880c.tar.gz" | sha256sum -c -
+          else
+            echo "::warning::CLANG_SHA256 vazio, tarball do clang sem verificacao"
+            sha256sum /tmp/clang-r563880c.tar.gz
+          fi
+
           tar -xzf /tmp/clang-r563880c.tar.gz -C "$HOME/clang"
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/clang/bin:$PATH"
@@ -85,7 +97,7 @@ jobs:
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: \~/.cache/ccache
+          path: ${{ github.workspace }}/.ccache
           key: zangetsu-r563880c-${{ github.sha }}
           restore-keys: |
             zangetsu-r563880c-
@@ -129,10 +141,22 @@ jobs:
 
           make "${COMMON_ARGS[@]}" zangetsu_defconfig
 
+          # FIX: merge_config.sh resolve fragmentos a partir da raiz da arvore.
+          FRAG_DIR=arch/arm64/configs/vendor
+          FRAGS=()
+          for f in debugfs.config xiaomi_QGKI.config; do
+            if [ ! -f "$FRAG_DIR/$f" ]; then
+              echo "::error::fragmento ausente: $FRAG_DIR/$f"
+              echo "Fragmentos *.config encontrados na arvore:"
+              find arch/arm64/configs -name '*.config' | sort | head -50
+              exit 1
+            fi
+            FRAGS+=("$FRAG_DIR/$f")
+          done
+
           ./scripts/kconfig/merge_config.sh -m -O out \
             out/.config \
-            vendor/debugfs.config \
-            vendor/xiaomi_QGKI.config
+            "${FRAGS[@]}"
 
           make "${COMMON_ARGS[@]}" olddefconfig
 
@@ -156,7 +180,7 @@ jobs:
       - name: Package AnyKernel3
         run: |
           set -Eeuo pipefail
-          git clone --depth=1 -b master https://github.com/sillyaizen/AnyKernel AK3
+          git clone --depth=1 -b "$AK3_REF" https://github.com/sillyaizen/AnyKernel AK3
           echo "========== ANYKERNEL3 =========="
           git -C AK3 rev-parse HEAD
           test -f AK3/anykernel.sh
@@ -171,8 +195,9 @@ jobs:
           sha256sum "$ZIP_NAME" | tee SHA256SUMS.txt
           echo "$ZIP_NAME" > artifact-name.txt
 
+      # FIX: metadata so em sucesso (antes: always() gerava artifact fantasma em falha)
       - name: Generate build metadata
-        if: always()
+        if: success()
         run: |
           {
             echo "Kernel: Zangetsu"
@@ -187,9 +212,9 @@ jobs:
             echo "Build date: $(date -u)"
           } > build-info.txt
 
-      - name: Upload build artifacts
+      - name: Upload kernel artifacts
+        if: success()
         uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: Zangetsu-Kernel-${{ github.sha }}
           path: |
@@ -199,6 +224,18 @@ jobs:
             SHA256SUMS.txt
             out/.config
             out/arch/arm64/boot/Image
-          if-no-files-found: warn
+          if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zangetsu-FAILED-${{ github.run_id }}
+          path: |
+            build.log
+            out/.config
+          if-no-files-found: ignore
+          retention-days: 7
+          
