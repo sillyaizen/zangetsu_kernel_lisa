@@ -1,62 +1,61 @@
-name: Build Kernel
-on:
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Liberar disco
+- name: Build Zangetsu
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h /
+          set -Eeuo pipefail
 
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 1
+          export PATH="$HOME/clang/bin:$PATH"
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
 
-      - name: Dependências
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev \
-            ccache lld llvm clang zip python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          COMMON_ARGS=(
+            O=out
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC="ccache clang"
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
 
-      - name: Toolchain
-        run: |
-          git clone --depth=1 https://github.com/kdrag0n/proton-clang "$HOME/clang"
-          echo "$HOME/clang/bin" >> $GITHUB_PATH
+          echo "========== BUILD INFORMATION =========="
+          echo "Kernel commit: $(git rev-parse HEAD)"
+          clang --version
+          uname -a
+          nproc
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ccache
-          key: ccache-${{ github.sha }}
-          restore-keys: ccache-
+          # --------------------------------------------
+          # DEFCONFIG + FRAGMENTS
+          # --------------------------------------------
+          echo "========== KERNEL CONFIGURATION =========="
 
-      - name: Build
-        run: |
-          set -o pipefail
-          export ARCH=arm64 SUBARCH=arm64 CCACHE_DIR=$HOME/.cache/ccache
-          ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC='ccache clang' \
-                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
-          eval make $ARGS zangetsu_defconfig vendor/debugfs.config vendor/xiaomi_QGKI.config
-          eval make $ARGS -j$(nproc) 2>&1 | tee build.log
+          make "${COMMON_ARGS[@]}" zangetsu_defconfig
 
-      - name: Empacotar (AnyKernel3)
-        run: |
-          git clone --depth=1 -b master https://github.com/sillyaizen/AnyKernel AK3
-          echo "== conteúdo de out/arch/arm64/boot =="
-          ls -la out/arch/arm64/boot/
-          echo "== dtbo/dtb gerados =="
-          find out -name 'dtbo.img' -o -name '*.dtb' | head -30
-          cp out/arch/arm64/boot/Image AK3/
-          cd AK3 && zip -r9 ../Zenless-$(date +%Y%m%d).zip . -x '.git*'
-          unzip -l ../Zenless-*.zip
+          ./scripts/kconfig/merge_config.sh -m -O out \
+            out/.config \
+            vendor/debugfs.config \
+            vendor/xiaomi_QGKI.config
 
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kernel
-          path: |
-            *.zip
-            build.log
+          make "${COMMON_ARGS[@]}" olddefconfig
+
+          echo "========== FINAL CONFIGURATION =========="
+          grep -E 'CONFIG_CC_IS_CLANG|CONFIG_LD_IS_LLD|CONFIG_AS_IS_LLVM|CONFIG_CLANG_VERSION|CONFIG_CC_VERSION_TEXT|CONFIG_LOCALVERSION' out/.config || true
+
+          # --------------------------------------------
+          # COMPILATION
+          # --------------------------------------------
+          echo "========== KERNEL COMPILATION =========="
+
+          make "${COMMON_ARGS[@]}" \
+            -j"$(nproc)" \
+            2>&1 | tee build.log
+
+          # --------------------------------------------
+          # OUTPUT VALIDATION
+          # --------------------------------------------
+          echo "========== BUILD OUTPUT =========="
+          test -s out/arch/arm64/boot/Image
+          file out/arch/arm64/boot/Image
+          ls -lah out/arch/arm64/boot/
+
+          echo "========== CCACHE STATISTICS =========="
+          ccache -s
