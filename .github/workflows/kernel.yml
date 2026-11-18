@@ -1,4 +1,4 @@
-- name: Build Zangetsu
+name: Build Zangetsu
         run: |
           set -Eeuo pipefail
 
