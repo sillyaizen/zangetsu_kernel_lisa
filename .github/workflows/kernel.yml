@@ -62,21 +62,110 @@ jobs:
             gcc-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi
 
-      - name: Setup Android Clang r563880c
-        run: |
-          set -euo pipefail
-          TOOLCHAIN_COMMIT="b54cd2c8e9e0bb057aef3804d42d39c5ac4674c7"
-          mkdir -p "$HOME/clang"
-          curl --fail --location --retry 3 \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${TOOLCHAIN_COMMIT}/clang-r563880c.tar.gz" \
-            --output /tmp/clang-r563880c.tar.gz
 
-          if [ -n "${CLANG_SHA256}" ]; then
-            echo "${CLANG_SHA256}  /tmp/clang-r563880c.tar.gz" | sha256sum -c -
-          else
-            echo "::warning::CLANG_SHA256 vazio, tarball do clang sem verificacao"
-            sha256sum /tmp/clang-r563880c.tar.gz
-          fi
+      - name: Setup Android Clang r563880c
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          {
+            CLANG_URL="https://github.com/SA9990/Toolchain/releases/download/clang-r563880c/clang-r563880c.tar.gz"
+
+            CLANG_SHA256="57b456636aa9c3f5e159bc1dd6eddd7c6de654281cad84376e408a5d35f91bab"
+
+            CLANG_SIZE=1161032763
+            ARCHIVE="/tmp/clang-r563880c.tar.gz"
+
+            rm -f "$ARCHIVE"
+
+            echo "========== DOWNLOADING CLANG =========="
+
+            # Retoma downloads incompletos.
+            # A validação de tamanho detecta encerramentos
+            # prematuros mesmo quando curl retorna código 0.
+
+            for attempt in 1 2 3 4 5; do
+              BEFORE=$(stat -c%s "$ARCHIVE" 2>/dev/null || echo 0)
+
+              curl --fail --location --show-error \
+                --connect-timeout 30 \
+                --max-time 900 \
+                --speed-limit 1024 \
+                --speed-time 30 \
+                --retry 3 \
+                --retry-delay 5 \
+                --retry-all-errors \
+                --continue-at - \
+                --output "$ARCHIVE" \
+                "$CLANG_URL" || true
+
+              ACTUAL=$(stat -c%s "$ARCHIVE" 2>/dev/null || echo 0)
+
+              if [ "$ACTUAL" -eq "$CLANG_SIZE" ]; then
+                break
+              fi
+
+              if [ "$ACTUAL" -gt "$CLANG_SIZE" ]; then
+                echo "::error::Clang archive exceeds expected size"
+                exit 1
+              fi
+
+              if [ "$ACTUAL" -le "$BEFORE" ]; then
+                echo "::error::Clang download made no progress"
+                exit 1
+              fi
+
+              echo "::warning::Incomplete download: $ACTUAL bytes"
+              echo "Resuming attempt $attempt..."
+              sleep "$attempt"
+            done
+
+            ACTUAL=$(stat -c%s "$ARCHIVE")
+
+            if [ "$ACTUAL" -ne "$CLANG_SIZE" ]; then
+              echo "::error::Incorrect Clang archive size: $ACTUAL"
+              exit 1
+            fi
+
+            echo "========== VERIFYING SHA256 =========="
+
+            echo "$CLANG_SHA256  $ARCHIVE" | sha256sum -c -
+
+            echo "========== VERIFYING GZIP =========="
+
+            gzip -t "$ARCHIVE"
+
+            echo "========== EXTRACTING CLANG =========="
+
+            rm -rf "$HOME/clang"
+            mkdir -p "$HOME/clang"
+
+            tar -xzf "$ARCHIVE" -C "$HOME/clang"
+
+            echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+
+            export PATH="$HOME/clang/bin:$PATH"
+
+            test -x "$HOME/clang/bin/clang"
+            test -x "$HOME/clang/bin/clang++"
+            test -x "$HOME/clang/bin/ld.lld"
+            test -x "$HOME/clang/bin/llvm-ar"
+            test -x "$HOME/clang/bin/llvm-nm"
+            test -x "$HOME/clang/bin/llvm-objcopy"
+
+            echo "========== CLANG VERSION =========="
+            command -v clang
+            clang --version
+
+            echo "========== LLVM TOOLS =========="
+            ld.lld --version
+            llvm-ar --version
+            llvm-nm --version
+            llvm-objcopy --version
+
+            echo "========== CLANG SETUP SUCCESS =========="
+
+          } 2>&1 | tee clang-setup.log
 
           tar -xzf /tmp/clang-r563880c.tar.gz -C "$HOME/clang"
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
