@@ -1,8 +1,4 @@
 #ifdef CONFIG_KSU_SUSFS
-#include <linux/namei.h>
-#include <linux/susfs.h>
-#include "objsec.h"
-
 bool susfs_is_boot_completed_triggered __read_mostly = false;
 #endif
 
@@ -18,10 +14,8 @@ static int do_grant_root(void __user *arg)
 
 	pr_info("allow root for: %d\n", audit_uid);
 	ret = escape_with_root_profile();
-
-#ifdef CONFIG_KSU_FEATURE_SULOG
 	ksu_sulog_emit_grant_root(ret, audit_uid, audit_euid, GFP_KERNEL);
-#endif
+
 	return ret;
 }
 
@@ -31,6 +25,9 @@ static int do_get_info(void __user *arg)
 
 #ifdef MODULE
 	cmd.flags |= KSU_GET_INFO_FLAG_LKM;
+	if (ksu_late_loaded) {
+		cmd.flags |= KSU_GET_INFO_FLAG_LATE_LOAD;
+	}
 #endif
 
 	if (is_manager()) {
@@ -102,8 +99,8 @@ static int do_report_event(void __user *arg)
 			pr_info("boot_complete triggered\n");
 			on_boot_completed();
 #ifdef CONFIG_KSU_SUSFS
-			susfs_start_sdcard_monitor_fn();
-#endif
+		susfs_start_sdcard_monitor_fn();
+#endif // #ifdef CONFIG_KSU_SUSFS
 		}
 		break;
 	}
@@ -151,6 +148,24 @@ static int do_check_safemode(void __user *arg)
 
 	if (copy_to_user(arg, &cmd, sizeof(cmd))) {
 		pr_err("check_safemode: copy_to_user failed\n");
+		return -EFAULT;
+	}
+
+	return 0;
+}
+
+static int do_check_fastbootd(void __user *arg)
+{
+	struct ksu_check_fastbootd_cmd cmd;
+
+	cmd.requested = ksu_is_fastbootd_requested();
+
+	if (cmd.requested) {
+		pr_warn("fastbootd rescue requested!\n");
+	}
+
+	if (copy_to_user(arg, &cmd, sizeof(cmd))) {
+		pr_err("check_fastbootd: copy_to_user failed\n");
 		return -EFAULT;
 	}
 
@@ -463,16 +478,17 @@ static int do_manage_mark(void __user *arg)
 			    return ret;
 			}
 			cmd.result = (u32)ret;
-#else
-			if (susfs_is_current_proc_umounted()) {
-				ret = 0;
-			} else {
-				ret = 1;
-			}
-			pr_info("manage_mark: ret for pid %d: %d\n", cmd.pid, ret);
-			cmd.result = (u32)ret;
-#endif
 			break;
+#else
+if (susfs_is_current_proc_umounted()) {
+            ret = 0; // SYSCALL_TRACEPOINT is NOT flagged
+        } else {
+            ret = 1; // SYSCALL_TRACEPOINT is flagged
+        }
+        pr_info("manage_mark: ret for pid %d: %d\n", cmd.pid, ret);
+        cmd.result = (u32)ret;
+        break;
+#endif // #ifndef CONFIG_KSU_SUSFS
 		}
 #if 0 // TODO: revisit this sometime
 		case KSU_MARK_MARK: { break; }
@@ -678,188 +694,6 @@ static int add_try_umount(void __user *arg)
 	return 0;
 }
 
-struct ksu_get_hook_mode_cmd {
-    char mode[16];
-};
-
-struct ksu_get_version_tag_cmd {
-    char tag[32];
-};
-
-#define KSU_FULL_VERSION_STRING 255
-
-// Downstream supercall struct
-struct ksu_get_full_version_cmd {
-    char version_full[KSU_FULL_VERSION_STRING]; // Output: full version string
-};
-
-struct ksu_hook_type_cmd {
-    char hook_type[32]; // Output: hook type string
-};
-
-struct ksu_manager_entry {
-    __u32 uid;
-    __u8 signature_index;
-} __attribute__((packed));
-
-struct ksu_get_managers_cmd {
-    __u16 count; // Input / Output: number of managers in array
-    __u16 total_count; // Output: total number of managers in requested list
-    struct ksu_manager_entry managers[]; // Output: Array of active manager
-} __attribute__((packed));
-
-// Downstream Kpatch, non-supported in my driver
-static const __u8 KERNEL_PATCH_NOT_FOUND = 0;
-
-struct ksu_get_kernel_patch_implement {
-    __u8 type; // Output: Current Kernel Patch Implement
-};
-
-static int do_get_hook_mode(void __user *arg)
-{
-    struct ksu_get_hook_mode_cmd cmd = {0};
-
-#ifdef CONFIG_KSU_TAMPER_SYSCALL_TABLE
-    strscpy(cmd.mode, "Syscall", sizeof(cmd.mode));
-#else
-    strscpy(cmd.mode, "Manual", sizeof(cmd.mode));
-#endif
-
-    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
-        pr_err("get_hook_mode: copy_to_user failed\n");
-        return -EFAULT;
-    }
-
-    return 0;
-}
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 4, 0)
-#define KSU_IOCTL_GET_HOOK_MODE \
-    _IOC(_IOC_READ, 'K', 98, 0)
-#define KSU_IOCTL_GET_VERSION_TAG \
-    _IOC(_IOC_READ, 'K', 99, 0)
-// Downstream add IOCTL command definitions
-#define KSU_IOCTL_GET_FULL_VERSION \
-    _IOC(_IOC_READ, 'K', 100, 0)
-#define KSU_IOCTL_HOOK_TYPE \
-    _IOC(_IOC_READ, 'K', 101, 0)
-// 102 = ENABLE_KPM (KernelPatch Module),deprecated
-#define KSU_IOCTL_DYNAMIC_MANAGER \
-    _IOC(_IOC_READ | _IOC_WRITE, 'K', 103, 0)
-// 104 = old get_managers, deprecated
-#define KSU_IOCTL_GET_MANAGERS \
-    _IOC(_IOC_READ | _IOC_WRITE, 'K', 105, 0)
-#define KSU_IOCTL_GET_KERNEL_PATCH_IMPLEMENT \
-    _IOC(_IOC_READ, 'K', 106, 0)
-#else
-static const __u32 KSU_IOCTL_GET_HOOK_MODE = _IOC(_IOC_READ, 'K', 98, 0);
-static const __u32 KSU_IOCTL_GET_VERSION_TAG = _IOC(_IOC_READ, 'K', 99, 0);
-// Downstream add IOCTL command definitions
-static const __u32 KSU_IOCTL_GET_FULL_VERSION = _IOC(_IOC_READ, 'K', 100, 0);
-static const __u32 KSU_IOCTL_HOOK_TYPE = _IOC(_IOC_READ, 'K', 101, 0);
-// 102 = ENABLE_KPM (KernelPatch Module),deprecated
-static const __u32 KSU_IOCTL_DYNAMIC_MANAGER = _IOC(_IOC_READ | _IOC_WRITE, 'K', 103, 0);
-// 104 = old get_managers, deprecated
-static const __u32 KSU_IOCTL_GET_MANAGERS = _IOC(_IOC_READ | _IOC_WRITE, 'K', 105, 0);
-static const __u32 KSU_IOCTL_GET_KERNEL_PATCH_IMPLEMENT = _IOC(_IOC_READ, 'K', 106, 0);
-#endif
-
-static int do_get_version_tag(void __user *arg)
-{
-    struct ksu_get_version_tag_cmd cmd = {0};
-
-    strscpy(cmd.tag, KERNEL_SU_VERSION_TAG, sizeof(cmd.tag));
-
-    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
-        pr_err("get_version_tag: copy_to_user failed\n");
-        return -EFAULT;
-    }
-
-    return 0;
-}
-
-// 100. GET_FULL_VERSION - Get full version string
-static int do_get_full_version(void __user *arg)
-{
-    struct ksu_get_full_version_cmd cmd = { 0 };
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
-    strscpy(cmd.version_full, KSU_VERSION_FULL, sizeof(cmd.version_full));
-#else
-    strscpy(cmd.version_full, KSU_VERSION_FULL, sizeof(cmd.version_full));
-#endif
-
-    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
-        pr_err("get_full_version: copy_to_user failed\n");
-        return -EFAULT;
-    }
-
-    return 0;
-}
-
-// 101. HOOK_TYPE - Get hook type
-static int do_get_hook_type(void __user *arg)
-{
-    struct ksu_hook_type_cmd cmd = { 0 };
-#if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)
-    const char *type = "Syscall Table Hijacking";
-#elif defined(CONFIG_KSU_KPROBES_KSUD)
-    const char *type = "Kprobes";
-#else
-    const char *type = "Manual";
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
-    strscpy(cmd.hook_type, type, sizeof(cmd.hook_type));
-#else
-    strscpy(cmd.hook_type, type, sizeof(cmd.hook_type));
-#endif
-
-    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
-        pr_err("get_hook_type: copy_to_user failed\n");
-        return -EFAULT;
-    }
-
-    return 0;
-}
-
-static int do_dynamic_manager(void __user *arg)
-{
-    return -EOPNOTSUPP;
-}
-
-static int do_get_managers(void __user *arg)
-{
-    struct ksu_get_managers_cmd cmd;
-
-    if (copy_from_user(&cmd, arg, sizeof(struct ksu_get_managers_cmd))) {
-        return -EFAULT;
-    }
-
-    cmd.count = 0;
-    cmd.total_count = 0;
-
-    if (copy_to_user(arg, &cmd, sizeof(struct ksu_get_managers_cmd))) {
-        return -EFAULT;
-    }
-
-    return 0;
-}
-
-static int do_get_kernel_patch_implement(void __user *arg)
-{
-    struct ksu_get_kernel_patch_implement cmd = { 0 };
-    cmd.type = KERNEL_PATCH_NOT_FOUND;
-
-    if (copy_to_user(arg, &cmd, sizeof(cmd))) {
-        pr_err("get_kernel_patch_implement: copy_to_user failed\n");
-        return -EFAULT;
-    }
-
-    return 0;
-}
-
-
 static int do_set_init_pgrp(void __user *arg)
 {
 	int err;
@@ -998,8 +832,9 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
 	{ .cmd = KSU_IOCTL_GET_INFO, .name = "GET_INFO", .handler = do_get_info, .perm_check = always_allow },
 	{ .cmd = KSU_IOCTL_GET_INFO_LEGACY, .name = "GET_INFO_LEGACY", .handler = do_get_info_legacy, .perm_check = always_allow },
 	{ .cmd = KSU_IOCTL_REPORT_EVENT, .name = "REPORT_EVENT", .handler = do_report_event, .perm_check = only_root },
-	{ .cmd = KSU_IOCTL_SET_SEPOLICY, .name = "SET_SEPOLICY", .handler = do_set_sepolicy, .perm_check = only_root },
+	{ .cmd = KSU_IOCTL_SET_SEPOLICY, .name = "SET_SEPOLICY", .handler = do_set_sepolicy, .perm_check = require_load_policy_perm },
 	{ .cmd = KSU_IOCTL_CHECK_SAFEMODE, .name = "CHECK_SAFEMODE", .handler = do_check_safemode, .perm_check = always_allow },
+	{ .cmd = KSU_IOCTL_CHECK_FASTBOOTD, .name = "CHECK_FASTBOOTD", .handler = do_check_fastbootd, .perm_check = only_root },
 	{ .cmd = KSU_IOCTL_GET_ALLOW_LIST, .name = "GET_ALLOW_LIST", .handler = do_get_allow_list, .perm_check = manager_or_root },
 	{ .cmd = KSU_IOCTL_GET_DENY_LIST, .name = "GET_DENY_LIST", .handler = do_get_deny_list, .perm_check = manager_or_root },
 	{ .cmd = KSU_IOCTL_NEW_GET_ALLOW_LIST, .name = "NEW_GET_ALLOW_LIST", .handler = do_new_get_allow_list, .perm_check = manager_or_root },
@@ -1019,13 +854,6 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
 	{ .cmd = KSU_IOCTL_GET_SULOG_FD, .name = "GET_SULOG_FD", .handler = do_get_sulog_fd, .perm_check = only_root },
 	{ .cmd = KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT, .name = "DISABLE_ESCAPE_TO_ROOT", .handler = do_disable_escape_to_root, .perm_check = only_root, .allow_su_session = true },
 	{ .cmd = KSU_IOCTL_LOOKUP_SYMBOLS, .name = "LOOKUP_SYMBOLS", .handler = do_lookup_symbols, .perm_check = only_root },
-	{ .cmd = KSU_IOCTL_GET_HOOK_MODE, .name = "GET_HOOK_MODE", .handler = do_get_hook_mode, .perm_check = manager_or_root },
-	{ .cmd = KSU_IOCTL_GET_VERSION_TAG, .name = "GET_VERSION_TAG", .handler = do_get_version_tag, .perm_check = manager_or_root },
-	{ .cmd = KSU_IOCTL_GET_FULL_VERSION, .name = "GET_FULL_VERSION", .handler = do_get_full_version, .perm_check = always_allow },
-	{ .cmd = KSU_IOCTL_HOOK_TYPE, .name = "GET_HOOK_TYPE", .handler = do_get_hook_type, .perm_check = manager_or_root },
-	{ .cmd = KSU_IOCTL_DYNAMIC_MANAGER, .name = "SET_DYNAMIC_MANAGER", .handler = do_dynamic_manager, .perm_check = only_root },
-	{ .cmd = KSU_IOCTL_GET_MANAGERS, .name = "GET_MANAGERS", .handler = do_get_managers, .perm_check = manager_or_root },
-	{ .cmd = KSU_IOCTL_GET_KERNEL_PATCH_IMPLEMENT, .name = "GET_KERNEL_PATCH_IMPLEMENT", .handler = do_get_kernel_patch_implement, .perm_check = manager_or_root },
 	{ .cmd = 0, .name = NULL, .handler = NULL, .perm_check = NULL } // Sentinel
 };
 
@@ -1034,7 +862,7 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void 
 	int i;
 
 #ifdef CONFIG_KSU_DEBUG
-	pr_info("ksu ioctl: cmd=0x%x from uid=%d\n", cmd, current_uid().val);
+	pr_info_ratelimited("ksu ioctl: cmd=0x%x from uid=%d\n", cmd, current_uid().val);
 #endif
 
 	for (i = 0; ksu_ioctl_handlers[i].handler; i++) {
@@ -1042,7 +870,7 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void 
 			// Check permission first
 			if (ksu_ioctl_handlers[i].perm_check && !ksu_ioctl_handlers[i].perm_check() &&
 				!(ksu_ioctl_handlers[i].allow_su_session && ksu_is_su_session_fd(filp))) {
-				pr_warn("ksu ioctl: permission denied for cmd=0x%x uid=%d\n", cmd, current_uid().val);
+				pr_warn_ratelimited("ksu ioctl: permission denied for cmd=0x%x uid=%d\n", cmd, current_uid().val);
 				return -EPERM;
 			}
 			// Execute handler
@@ -1050,7 +878,7 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void 
 		}
 	}
 
-	pr_warn("ksu ioctl: unsupported command 0x%x\n", cmd);
+	pr_warn_ratelimited("ksu ioctl: unsupported command 0x%x\n", cmd);
 	return -ENOTTY;
 }
 
