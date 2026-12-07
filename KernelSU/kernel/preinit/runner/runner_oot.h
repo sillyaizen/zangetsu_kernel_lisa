@@ -171,7 +171,7 @@ static int __sys_poll(struct pollfd *fds, nfds_t nfds, int timeout_ms)
 {
 	typedef long ppoll_ts_t[2];
 	return syscall(SYS_ppoll, fds, nfds, timeout_ms >= 0 ?
-		((ppoll_ts_t){ timeout_ms / 1000, (timeout_ms % 1000) * 1000000L }) : NULL,
+		((ppoll_ts_t){ timeout_ms / 1000, (timeout_ms % 1000) * 1000000L }) : nullptr,
 		NULL, _NSIG / 8);
 }
 #define poll __sys_poll
@@ -201,16 +201,14 @@ struct __linux_dirent64 {
 static noinline long dumb_atol(const char *str)
 {
 	long res = 0;
-
 	if (!str || !*str)
-		return 0;
+		return res;
 start:
 	if (!isdigit((unsigned char)*str))
 		return res;
 
 	res = (res * 10) + (*str - 48);
 	str++;
-
 	if (*str)
 		goto start;
 
@@ -226,6 +224,32 @@ static unsigned long __strlen(const char *str)
 	return s - str;
 }
 #define strlen __strlen
+
+static noinline char *__strchr(const char *s, int c)
+{
+	unsigned char tgt = (unsigned char)c;
+start:
+	if ((unsigned char)*s == tgt)
+		return (char *)s;
+
+	if (!*s)
+		return nullptr;
+	s++;
+	goto start;
+}
+#define strchr __strchr
+
+static void *__memcpy(void *restrict dst, const void *restrict src, size_t count)
+{
+	unsigned char *d = dst;
+	const unsigned char *s = src;
+	while (count--)
+        	*d++ = *s++;
+	return dst;
+}
+#define memcpy __memcpy
+
+#define memcmp __builtin_memcmp
 
 // string functions taken from
 // https://elixir.bootlin.com/linux/v7.3/source/lib/string.c
@@ -243,15 +267,6 @@ static noinline int __strcmp(const char *cs, const char *ct)
 	return 0;
 }
 #define strcmp __strcmp
-
-static noinline char *__strchr(const char *s, int c)
-{
-	for (; *s != (char)c; ++s)
-		if (*s == '\0')
-			return NULL;
-	return (char *)s;
-}
-#define strchr __strchr
 
 static noinline char *__strcpy(char *dest, const char *src)
 {
@@ -272,23 +287,13 @@ static char *__strstr(const char *s1, const char *s2)
 	l1 = strlen(s1);
 	while (l1 >= l2) {
 		l1--;
-		const char *a = s1;
-		const char *b = s2;
-		/* manual memcmp loop, needle always have null term, use it */
-		while (*a == *b && *b) {
-			a++;
-			b++;
-		}
-		if (!*b) // needle hit null, its a match.
+		if (!memcmp(s1, s2, l2))
 			return (char *)s1;
 		s1++;
 	}
-	return NULL;
+	return nullptr;
 }
 #define strstr __strstr
-
-#define memcpy __builtin_memcpy
-#define memcmp __builtin_memcmp
 
 /* buildinfo */
 

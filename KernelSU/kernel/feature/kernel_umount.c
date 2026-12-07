@@ -1,4 +1,8 @@
+#ifndef CONFIG_KSU_SUSFS
 static bool ksu_kernel_umount_enabled __read_mostly = true;
+#else
+bool ksu_kernel_umount_enabled = true;
+#endif // #ifndef CONFIG_KSU_SUSFS
 
 static int kernel_umount_feature_get(u64 *value)
 {
@@ -33,23 +37,20 @@ static inline void ksu_umount_mnt(const char *mnt, struct path *path, int flags)
 #else /* we play 'guess if backported' */
 static __nocfi inline void ksu_umount_mnt(const char *mnt, struct path *path, int flags)
 {
-	extern int path_umount(struct path *path, int flags) __weak;
 	int err;
-#ifdef MODULE
-	assume(!path_umount);
+#ifndef MODULE
+	extern int path_umount(struct path *path, int flags) __weak;
+	if (path_umount) {
+		err = path_umount(path, flags);
+		goto out;
+	}
 #endif
-	if (!path_umount)
-		goto syscall;
-
-	err = path_umount(path, flags);
-	goto out;
-
-syscall:;
 	mm_segment_t old_fs = get_fs();
 	set_fs(KERNEL_DS);
 	err = (int)ksyscall(umount, (char __user *)mnt, flags);
 	set_fs(old_fs);
 	path_put(path);  // release caller's ref
+	goto out;
 out:
 	if (err)
 		pr_info("umount %s failed: %d\n", mnt, err);
@@ -72,12 +73,12 @@ static inline void try_umount(const char *mnt, int flags)
 
 	ksu_umount_mnt(mnt, &path, flags);
 }
-
 static inline int ksu_handle_umount(struct cred *new, const struct cred *old)
 {
 	uid_t new_uid = ksu_get_uid_t(new->uid);
 	uid_t old_uid = ksu_get_uid_t(old->uid);
 
+	// if there isn't any module mounted, just ignore it!
 	if (!ksu_kernel_umount_enabled)
 		return 0;
 
@@ -102,11 +103,12 @@ static inline int ksu_handle_umount(struct cred *new, const struct cred *old)
 	// because some su apps may setuid to untrusted_app but they are in global mount namespace
 	// when we umount for such process, that is a disaster!
 	// also handle case 4 and 5
-	bool is_zygote_child = is_zygote(old);
+	bool is_zygote_child = is_zygote(current_cred());
 	if (!is_zygote_child) {
 		pr_info("handle umount ignore non zygote child: %d\n", current->pid);
 		return 0;
 	}
+
 	// umount the target mnt
 	pr_info("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
 
