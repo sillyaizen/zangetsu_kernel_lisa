@@ -7,7 +7,7 @@ plugins {
 extra["androidMinSdkVersion"] = 25
 extra["androidTargetSdkVersion"] = 37
 extra["androidCompileSdkVersion"] = 37
-extra["androidCompileSdkVersionMinor"] = 0
+extra["androidCompileSdkVersionMinor"] = 2
 extra["androidBuildToolsVersion"] = "37.0.0"
 extra["androidCompileNdkVersion"] = libs.versions.ndk.get()
 extra["androidSourceCompatibility"] = JavaVersion.VERSION_21
@@ -27,7 +27,7 @@ fun getGitDescribe(): String {
 
 fun getVersionCode(): Int {
     val commitCount = getGitCommitCount()
-    return 30000 + commitCount - 107
+    return 30000 + commitCount - 104
 }
 
 fun getVersionName(): String {

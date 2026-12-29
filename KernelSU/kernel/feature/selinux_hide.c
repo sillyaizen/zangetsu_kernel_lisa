@@ -163,7 +163,7 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 		if (IS_ENABLED(CONFIG_KSU_DEBUG))
 			pr_info("selinux_hide: selinux_transaction_write: access: %s\n", kbuf);
 		buf = (const char __user *)current->mm->start_stack;
-		!!copy_to_user(buf, kbuf, len);
+		if (copy_to_user(buf, kbuf, len)) {}
 	}
 
 	ssize_t ret = selinux_transaction_write_fn(file, buf, size, pos);

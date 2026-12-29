@@ -121,37 +121,52 @@ fun InstallScreen() {
         }
     }
 
-    val onInstall = {
-        installMethod?.let { method ->
-            if (method is InstallMethod.AnyKernel) {
-                method.uri?.let { uri -> navigator.push(Route.Flash(FlashIt.FlashAnyKernel(uri))) }
-                return@let
-            }
+fun onInstall() {
+    val method = installMethod ?: return
+
+    when (method) {
+        is InstallMethod.AnyKernel -> {
+            val uri = method.uri ?: return
+            navigator.push(
+                Route.Flash(FlashIt.FlashAnyKernel(uri))
+            )
+        }
+
+        is InstallMethod.DownloadFile -> {
+            val url = method.url ?: return
+            val partition = method.partition ?: return
+
             navigator.push(
                 Route.Flash(
-                    when (method) {
-                        is InstallMethod.DownloadFile -> FlashIt.DownloadBoot(
-                            url = method.url ?: return@let,
-                            partition = method.partition ?: return@let,
-                            lkm = lkmSelection,
-                            allowShell = allowShell,
-                            enableAdb = enableAdb,
-                            backup = forceBackup
-                        )
-                        else -> FlashIt.FlashBoot(
-                            boot = if (method is InstallMethod.SelectFile) method.uri else null,
-                            lkm = lkmSelection,
-                            ota = method is InstallMethod.DirectInstallToInactiveSlot,
-                            partition = partitions.getOrNull(partitionSelectionIndex),
-                            allowShell = allowShell,
-                            enableAdb = enableAdb,
-                            backup = method is InstallMethod.SelectFile && forceBackup
-                        )
-                    }
+                    FlashIt.DownloadBoot(
+                        url = url,
+                        partition = partition,
+                        lkm = lkmSelection,
+                        allowShell = allowShell,
+                        enableAdb = enableAdb,
+                        backup = forceBackup
+                    )
+                )
+            )
+        }
+
+        else -> {
+            navigator.push(
+                Route.Flash(
+                    FlashIt.FlashBoot(
+                        boot = if (method is InstallMethod.SelectFile) method.uri else null,
+                        lkm = lkmSelection,
+                        ota = method is InstallMethod.DirectInstallToInactiveSlot,
+                        partition = partitions.getOrNull(partitionSelectionIndex),
+                        allowShell = allowShell,
+                        enableAdb = enableAdb,
+                        backup = method is InstallMethod.SelectFile && forceBackup
+                    )
                 )
             )
         }
     }
+}
 
     ChooseKmiDialog(
         show = showChooseKmiDialog.value,

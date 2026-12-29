@@ -12,8 +12,8 @@ MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 $(info -- KDIR: $(KDIR))
 $(info -- MDIR: $(MDIR))
 
-# compliant to last upstream kernel change as of de71f67
-CFLAGS_ksu.o += -DKSU_VERSION=32750
+# compliant to last upstream kernel change as of a3958a6
+CFLAGS_ksu.o += -DKSU_VERSION=32786
 
 KSU_PACKAGE_NAME := who.is.skye.kernalsu
 KSU_EXPECTED_SIZE := 0x033b
@@ -33,6 +33,10 @@ endif
 
 ifeq ($(shell grep -q "struct selinux_state " $(srctree)/security/selinux/include/security.h; echo $$?),0)
 CFLAGS_ksu.o += -DKSU_COMPAT_HAS_SELINUX_STATE
+endif
+
+ifneq ($(shell grep -w anon_inode_getfile_secure $(srctree)/include/linux/anon_inodes.h 2>/dev/null),)
+CFLAGS_ksu.o += -DKSU_HAS_ANON_INODE_GETFILE_SECURE
 endif
 
 # UL, look for iterate_dir on ‎fs/readdir.c
